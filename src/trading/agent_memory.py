@@ -8,6 +8,7 @@ Transforms the trading system into an autonomous learning agent with:
 """
 import json
 import logging
+import math
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional
 from src.trading.config import config
@@ -353,7 +354,7 @@ class AgentCognitionEngine:
                                 net_seed = seed_amt * (1.0 - self.exchange.paper_fee_rate)
                                 self.exchange.paper_balance_crypto[base] = self.exchange.paper_balance_crypto.get(base, 0.0) + net_seed
                                 self.exchange._save_paper_state()
-                                sell_qty = round(min(net_seed, self.exchange.paper_balance_crypto[base]), precision)
+                                sell_qty = math.floor(min(net_seed, self.exchange.paper_balance_crypto[base]) * (10 ** precision)) / (10 ** precision)
                             else:
                                 sell_qty = seed_amt
 

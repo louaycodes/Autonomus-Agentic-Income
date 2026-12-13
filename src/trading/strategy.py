@@ -1,6 +1,7 @@
 """Quantitative Geometric Spot Grid Trading Strategy with Anti-Crash Trend Guard."""
 import asyncio
 import logging
+import math
 import time
 import uuid
 from typing import List, Dict, Any, Optional, Callable
@@ -130,7 +131,7 @@ class SpotGridStrategy:
                         self.exchange.paper_balance_crypto[base] = self.exchange.paper_balance_crypto.get(base, 0.0) + net_crypto
                         self.exchange._save_paper_state()
                         free_usdt -= usable_seed_usd
-                        sell_qty = round(min(net_crypto, self.exchange.paper_balance_crypto[base]), precision)
+                        sell_qty = math.floor(min(net_crypto, self.exchange.paper_balance_crypto[base]) * (10 ** precision)) / (10 ** precision)
                     else:
                         sell_qty = seed_amount
 
@@ -299,7 +300,7 @@ class SpotGridStrategy:
                 if self.exchange.mode == "paper":
                     base = sym.split("/")[0]
                     avail = float(self.exchange.paper_balance_crypto.get(base, 0.0))
-                    sell_amt = round(min(amount * (1.0 - self.exchange.paper_fee_rate), avail), precision)
+                    sell_amt = math.floor(min(amount * (1.0 - self.exchange.paper_fee_rate), avail) * (10 ** precision)) / (10 ** precision)
                 else:
                     sell_amt = amount
 
@@ -449,7 +450,7 @@ class SpotGridStrategy:
                         net_crypto = amt * (1.0 - self.exchange.paper_fee_rate)
                         self.exchange.paper_balance_crypto[base] = self.exchange.paper_balance_crypto.get(base, 0.0) + net_crypto
                         self.exchange._save_paper_state()
-                        sell_amt = round(min(net_crypto, self.exchange.paper_balance_crypto[base]), precision)
+                        sell_amt = math.floor(min(net_crypto, self.exchange.paper_balance_crypto[base]) * (10 ** precision)) / (10 ** precision)
                     else:
                         sell_amt = amt
                     t_sell_p = round(current_price * (1.0 + step), 4)
