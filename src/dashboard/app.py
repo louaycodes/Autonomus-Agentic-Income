@@ -155,7 +155,9 @@ async def get_dashboard_status() -> Dict[str, Any]:
         }
 
         for base, amount in crypto_balances.items():
-            amt = float(amount)
+            free_amt = float(amount)
+            locked_amt = sum(o["amount"] for o in open_sells if o["base"] == base)
+            amt = free_amt + locked_amt
             p_usd = prices_usd.get(base, 0.0)
             val_usd = amt * p_usd
             total_crypto_usd += val_usd

@@ -127,8 +127,8 @@ class AgentCognitionEngine:
                 "Zéro trade exécuté aujourd'hui : le marché a décalé sous nos niveaux initiaux sans déclencher de rebond direct. "
                 "Rester passif bloque le capital dans des ordres de vente trop éloignés."
             )
-            # Adapt step: lower spread slightly to capture micro-fluctuations in current range
-            new_step = max(0.5, round(old_step * 0.9, 2))
+            # Adapt step: lower spread slightly to capture micro-fluctuations in current range (floor 0.8% to protect net profit after fees)
+            new_step = max(0.8, round(old_step * 0.9, 2))
             actions.append(f"Resserrement de la grille de {old_step}% à {new_step}% pour faciliter les déclenchements immédiats.")
             actions.append("Vérification et réactivation de la liquidité active (Anti-Lock Perpetual Rebalance) autour des cours actuels.")
             adapted_step = new_step
@@ -207,6 +207,10 @@ class AgentCognitionEngine:
 
         # Check if cash is locked or assets are stagnant
         for sym in config.symbols:
+            # 0. Respect protective stop-loss cooldown
+            if hasattr(strategy, "is_in_stop_loss_cooldown") and strategy.is_in_stop_loss_cooldown(sym):
+                continue
+
             # 1. Respect 10-minute cooldown per symbol
             if now_ts - self._rebalance_cooldown.get(sym, 0) < 600:
                 continue
@@ -349,17 +353,20 @@ class AgentCognitionEngine:
                                 net_seed = seed_amt * (1.0 - self.exchange.paper_fee_rate)
                                 self.exchange.paper_balance_crypto[base] = self.exchange.paper_balance_crypto.get(base, 0.0) + net_seed
                                 self.exchange._save_paper_state()
+                                sell_qty = round(min(net_seed, self.exchange.paper_balance_crypto[base]), precision)
+                            else:
+                                sell_qty = seed_amt
 
                             # Target sell at +step
                             target_sell = round(current_price * (1.0 + step), 4)
-                            new_sell = await self.exchange.place_order("sell", target_sell, seed_amt, symbol=sym)
+                            new_sell = await self.exchange.place_order("sell", target_sell, sell_qty, symbol=sym)
                             self.db.save_order(
                                 order_id=new_sell["id"],
                                 symbol=sym,
                                 side="sell",
                                 price=target_sell,
-                                amount=seed_amt,
-                                cost_usd=target_sell * seed_amt,
+                                amount=sell_qty,
+                                cost_usd=target_sell * sell_qty,
                                 status="open",
                                 pair_order_id=new_seed["id"]
                             )

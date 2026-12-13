@@ -25,7 +25,7 @@ class TradingConfig(BaseModel):
     
     # Grid Parameters (High-Frequency Micro-Oscillations)
     grid_levels: int = Field(default_factory=lambda: int(os.getenv("GRID_LEVELS", "8")))
-    grid_step_percent: float = Field(default_factory=lambda: float(os.getenv("GRID_STEP_PERCENT", "0.8"))) # 0.8% high-frequency scalping spread
+    grid_step_percent: float = Field(default_factory=lambda: float(os.getenv("GRID_STEP_PERCENT", "1.0"))) # 1.0% net-positive scalping spread
     range_half_span_percent: float = Field(default_factory=lambda: float(os.getenv("RANGE_HALF_SPAN_PERCENT", "6.0")))
     stale_order_max_drop_percent: float = Field(default_factory=lambda: float(os.getenv("STALE_ORDER_MAX_DROP_PERCENT", "2.5")))
     
@@ -35,7 +35,7 @@ class TradingConfig(BaseModel):
     risk_per_trade_percent: float = Field(default_factory=lambda: float(os.getenv("RISK_PER_TRADE_PERCENT", "2.0")))
     min_confluence_score: float = Field(default_factory=lambda: float(os.getenv("MIN_CONFLUENCE_SCORE", "45.0")))
     rsi_oversold_threshold: float = Field(default_factory=lambda: float(os.getenv("RSI_OVERSOLD_THRESHOLD", "25.0")))
-    stop_loss_percent: float = Field(default_factory=lambda: float(os.getenv("STOP_LOSS_PERCENT", "4.0")))
+    stop_loss_percent: float = Field(default_factory=lambda: float(os.getenv("STOP_LOSS_PERCENT", "5.0")))
     
     def get_amount_precision(self, symbol: str) -> int:
         sym_upper = symbol.upper()

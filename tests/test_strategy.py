@@ -76,3 +76,24 @@ async def test_stop_loss_trigger(test_setup):
     assert not any(s["order_id"] == "sell_pos_1" for s in open_sells)
     # Recovered USDT back into wallet
     assert exchange.paper_balance_usdt > 50.0
+    # Stop-loss cooldown is active -> no immediate re-buy
+    assert strategy.is_in_stop_loss_cooldown("SOL/USDT") is True
+    assert len(db.get_open_orders(side="buy", symbol="SOL/USDT")) == 0
+
+@pytest.mark.asyncio
+async def test_1h_bearish_macro_blocks_buys():
+    from src.trading.indicators import evaluate_market_regime
+    # 50 steady 1m candles (would look neutral/safe on 1m alone)
+    closes_1m = [100.0] * 50
+    # 50 falling 1h candles (bearish macro trend)
+    closes_1h = [150.0 - i for i in range(50)]
+    regime = evaluate_market_regime(closes_1m, closes_1h=closes_1h)
+    assert regime["macro_trend"] == "bearish"
+    assert regime["safe_to_buy"] is False
+
+@pytest.mark.asyncio
+async def test_paper_sell_insufficient_balance_raises(test_setup):
+    db, exchange, _ = test_setup
+    exchange.paper_balance_crypto["SOL"] = 0.5
+    with pytest.raises(ValueError):
+        await exchange.place_order("sell", 100.0, 1.0, symbol="SOL/USDT")

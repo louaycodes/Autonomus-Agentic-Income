@@ -1,6 +1,7 @@
 """Quantitative Geometric Spot Grid Trading Strategy with Anti-Crash Trend Guard."""
 import asyncio
 import logging
+import time
 import uuid
 from typing import List, Dict, Any, Optional, Callable
 from src.trading.config import config
@@ -27,6 +28,13 @@ class SpotGridStrategy:
         self.grid_levels = config.grid_levels
         self.step_pct = config.grid_step_percent / 100.0
         self.half_span_pct = config.range_half_span_percent / 100.0
+        self._stop_loss_cooldown: Dict[str, float] = {}
+        self.stop_loss_cooldown_seconds: int = 14400  # 4h cooldown after stop-loss
+
+    def is_in_stop_loss_cooldown(self, sym: str) -> bool:
+        """Returns True if symbol recently triggered a stop-loss and is in protective cooldown."""
+        last_sl = self._stop_loss_cooldown.get(sym, 0.0)
+        return (time.time() - last_sl) < self.stop_loss_cooldown_seconds
 
     @property
     def current_step_pct(self) -> float:
@@ -122,16 +130,19 @@ class SpotGridStrategy:
                         self.exchange.paper_balance_crypto[base] = self.exchange.paper_balance_crypto.get(base, 0.0) + net_crypto
                         self.exchange._save_paper_state()
                         free_usdt -= usable_seed_usd
+                        sell_qty = round(min(net_crypto, self.exchange.paper_balance_crypto[base]), precision)
+                    else:
+                        sell_qty = seed_amount
 
                     # Immediately place target SELL order
-                    sell_order = await self.exchange.place_order("sell", target_sell_price, seed_amount, symbol=sym)
+                    sell_order = await self.exchange.place_order("sell", target_sell_price, sell_qty, symbol=sym)
                     self.db.save_order(
                         order_id=sell_order["id"],
                         symbol=sym,
                         side="sell",
                         price=target_sell_price,
-                        amount=seed_amount,
-                        cost_usd=target_sell_price * seed_amount,
+                        amount=sell_qty,
+                        cost_usd=target_sell_price * sell_qty,
                         status="open",
                         pair_order_id=seed_order["id"]
                     )
@@ -168,11 +179,17 @@ class SpotGridStrategy:
         """Evaluates price and orders for one specific asset symbol."""
         current_price = await self.exchange.fetch_current_price(sym)
         closes_1m = await self.exchange.fetch_historical_closes(sym, timeframe="1m", limit=50)
-        regime = evaluate_market_regime(closes_1m)
+        try:
+            closes_1h = await self.exchange.fetch_historical_closes(sym, timeframe="1h", limit=50)
+        except Exception:
+            closes_1h = None
+        regime = evaluate_market_regime(closes_1m, closes_1h=closes_1h)
+        in_sl_cooldown = self.is_in_stop_loss_cooldown(sym)
+        can_safely_buy = regime["safe_to_buy"] and not in_sl_cooldown
 
         # Check if grid needs initial setup for this symbol
         open_orders = self.db.get_open_orders(symbol=sym)
-        if not open_orders:
+        if not open_orders and can_safely_buy:
             await self.initialize_grid(current_price, sym)
             open_orders = self.db.get_open_orders(symbol=sym)
 
@@ -239,9 +256,20 @@ class SpotGridStrategy:
                         except Exception as e:
                             logger.error(f"Telegram alert callback failed: {e}")
 
+                    # Activate 4h stop-loss cooldown & cancel open buy orders to avoid catching falling knives
+                    self._stop_loss_cooldown[sym] = time.time()
+                    in_sl_cooldown = True
+                    can_safely_buy = False
+                    for ob in self.db.get_open_orders(side="buy", symbol=sym):
+                        try:
+                            await self.exchange.cancel_order(ob)
+                            self.db.update_order_status(ob["order_id"], "cancelled")
+                        except Exception as e:
+                            logger.warning(f"[{sym}] Could not cancel open buy during stop-loss: {e}")
+
                     logger.info(
                         f"✅ [STOP-LOSS TERMINÉ] [{sym}] +${recovered_usdt:.2f} USDT récupérés en caisse liquide. "
-                        f"Trading relancé aux nouveaux prix bas."
+                        f"Pause de protection 4h activée pour éviter de racheter en pleine chute."
                     )
                     continue
 
@@ -268,21 +296,29 @@ class SpotGridStrategy:
             if side == "buy":
                 # BUY filled -> place corresponding SELL order at higher level (+step)
                 target_sell_price = round(price * (1.0 + step), 4)
-                try:
-                    sell_order = await self.exchange.place_order("sell", target_sell_price, amount, symbol=sym)
-                    self.db.save_order(
-                        order_id=sell_order["id"],
-                        symbol=sym,
-                        side="sell",
-                        price=target_sell_price,
-                        amount=amount,
-                        cost_usd=target_sell_price * amount,
-                        status="open",
-                        pair_order_id=order_id
-                    )
-                    logger.info(f"[{sym}] Recycled -> Placed [SELL] order: {amount} @ ${target_sell_price:.2f}")
-                except Exception as e:
-                    logger.error(f"[{sym}] Failed to place paired sell order: {e}")
+                if self.exchange.mode == "paper":
+                    base = sym.split("/")[0]
+                    avail = float(self.exchange.paper_balance_crypto.get(base, 0.0))
+                    sell_amt = round(min(amount * (1.0 - self.exchange.paper_fee_rate), avail), precision)
+                else:
+                    sell_amt = amount
+
+                if sell_amt > 0:
+                    try:
+                        sell_order = await self.exchange.place_order("sell", target_sell_price, sell_amt, symbol=sym)
+                        self.db.save_order(
+                            order_id=sell_order["id"],
+                            symbol=sym,
+                            side="sell",
+                            price=target_sell_price,
+                            amount=sell_amt,
+                            cost_usd=target_sell_price * sell_amt,
+                            status="open",
+                            pair_order_id=order_id
+                        )
+                        logger.info(f"[{sym}] Recycled -> Placed [SELL] order: {sell_amt} @ ${target_sell_price:.2f}")
+                    except Exception as e:
+                        logger.error(f"[{sym}] Failed to place paired sell order: {e}")
 
             elif side == "sell":
                 # SELL filled -> PROFIT REALIZED! Record completed trade & compound profit
@@ -313,11 +349,11 @@ class SpotGridStrategy:
                     except Exception as e:
                         logger.error(f"Telegram alert callback failed: {e}")
 
-                # Recycle back to BUY order if confluence score & market regime are safe
+                # Recycle back to BUY order if confluence score, 1h macro trend & cooldown are safe
                 confluence_score = regime.get("confluence_score", 50.0)
                 is_confluence_safe = confluence_score >= config.min_confluence_score
 
-                if regime["safe_to_buy"] and is_confluence_safe:
+                if can_safely_buy and is_confluence_safe:
                     target_buy_price = round(price * (1.0 - step), 4)
                     try:
                         alloc = target_buy_price * amount
@@ -359,7 +395,7 @@ class SpotGridStrategy:
         target_ladder_levels = max(3, (self.grid_levels // 2) - 1)
         step = self.current_step_pct
 
-        if len(refreshed_buys) < target_ladder_levels and regime["safe_to_buy"] and confluence_score >= config.min_confluence_score:
+        if len(refreshed_buys) < target_ladder_levels and can_safely_buy and confluence_score >= config.min_confluence_score:
             total_cap = self.db.get_capital()
             per_sym_cap = total_cap / max(1, len(self.symbols))
             alloc_per_level = (per_sym_cap * 0.65) / max(3, self.grid_levels // 2)
@@ -395,7 +431,7 @@ class SpotGridStrategy:
 
         # 3. Dynamic Bullish Follow-Through: if all sell orders were filled on a pump, re-seed active inventory
         open_sells = self.db.get_open_orders(side="sell", symbol=sym)
-        if len(open_sells) == 0 and regime["safe_to_buy"] and confluence_score >= config.min_confluence_score:
+        if len(open_sells) == 0 and can_safely_buy and confluence_score >= config.min_confluence_score:
             total_cap = self.db.get_capital()
             per_sym_cap = total_cap / max(1, len(self.symbols))
             alloc_per_level = (per_sym_cap * 0.65) / max(3, self.grid_levels // 2)
@@ -413,9 +449,12 @@ class SpotGridStrategy:
                         net_crypto = amt * (1.0 - self.exchange.paper_fee_rate)
                         self.exchange.paper_balance_crypto[base] = self.exchange.paper_balance_crypto.get(base, 0.0) + net_crypto
                         self.exchange._save_paper_state()
+                        sell_amt = round(min(net_crypto, self.exchange.paper_balance_crypto[base]), precision)
+                    else:
+                        sell_amt = amt
                     t_sell_p = round(current_price * (1.0 + step), 4)
-                    s_order = await self.exchange.place_order("sell", t_sell_p, amt, symbol=sym)
-                    self.db.save_order(order_id=s_order["id"], symbol=sym, side="sell", price=t_sell_p, amount=amt, cost_usd=t_sell_p*amt, status="open", pair_order_id=p_order["id"])
+                    s_order = await self.exchange.place_order("sell", t_sell_p, sell_amt, symbol=sym)
+                    self.db.save_order(order_id=s_order["id"], symbol=sym, side="sell", price=t_sell_p, amount=sell_amt, cost_usd=t_sell_p*sell_amt, status="open", pair_order_id=p_order["id"])
                     logger.info(f"[{sym}] Trend Follow-Through -> Re-seeded inventory @ ${current_price:.2f} -> Target [SELL] @ ${t_sell_p:.2f} (+{round(step * 100, 2)}%)")
                 except Exception as e:
                     logger.debug(f"[{sym}] Trend follow-through skip: {e}")

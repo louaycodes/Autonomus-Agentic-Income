@@ -225,9 +225,10 @@ def calculate_confluence_score(closes: List[float], macro_trend: str = "bullish"
         "reasons": reasons
     }
 
-def evaluate_market_regime(closes: List[float]) -> Dict[str, Any]:
+def evaluate_market_regime(closes: List[float], closes_1h: Optional[List[float]] = None) -> Dict[str, Any]:
     """
     Evaluates whether the market is in Safe Range, Bullish Trend, or Dangerous Free-fall.
+    Supports multi-timeframe 1h macro trend filtering to avoid buying into prolonged crashes.
     Returns safe_to_buy boolean and technical details, including confluence scoring.
     """
     if len(closes) < 20:
@@ -237,16 +238,33 @@ def evaluate_market_regime(closes: List[float]) -> Dict[str, Any]:
             "rsi": 50.0,
             "ema_short": None,
             "ema_long": None,
-            "confluence_score": 50.0
+            "confluence_score": 50.0,
+            "macro_trend": "neutral"
         }
 
-    confluence = calculate_confluence_score(closes)
+    macro_trend = "neutral"
+    if closes_1h and len(closes_1h) >= 20:
+        ema20_1h = calculate_ema(closes_1h, 20)
+        ema50_1h = calculate_ema(closes_1h, min(50, len(closes_1h)))
+        rsi_1h = calculate_rsi(closes_1h, 14) or 50.0
+        p_1h = closes_1h[-1]
+        if ema20_1h and ema50_1h:
+            if (p_1h < ema20_1h < ema50_1h) or (p_1h < ema50_1h * 0.995 and rsi_1h < 45.0):
+                macro_trend = "bearish"
+            elif p_1h > ema20_1h > ema50_1h:
+                macro_trend = "bullish"
+
+    confluence = calculate_confluence_score(closes, macro_trend=macro_trend)
     rsi = confluence["rsi"]
     ema_short = confluence["ema20"]
     ema_long = confluence["ema50"]
     current_price = closes[-1]
 
-    if rsi < 25.0:
+    safe_to_buy = confluence["safe_to_buy"]
+    if macro_trend == "bearish":
+        regime = "bearish_macro_1h"
+        safe_to_buy = False
+    elif rsi < 25.0:
         regime = "oversold_dump"
     elif ema_short and ema_long and current_price > ema_short > ema_long:
         regime = "bullish_uptrend"
@@ -257,7 +275,8 @@ def evaluate_market_regime(closes: List[float]) -> Dict[str, Any]:
 
     return {
         "regime": regime,
-        "safe_to_buy": confluence["safe_to_buy"],
+        "safe_to_buy": safe_to_buy,
+        "macro_trend": macro_trend,
         "rsi": rsi,
         "ema_short": ema_short,
         "ema_long": ema_long,

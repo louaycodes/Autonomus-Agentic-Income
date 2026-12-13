@@ -147,9 +147,11 @@ class ExchangeAdapter:
                     raise ValueError(f"Insufficient simulated USDT balance: {self.paper_balance_usdt} < {order_cost}")
             elif side == "sell":
                 curr_crypto = self.paper_balance_crypto.get(base, 0.0)
-                if curr_crypto >= amount:
-                    self.paper_balance_crypto[base] = curr_crypto - amount
+                if curr_crypto + 1e-8 >= amount:
+                    self.paper_balance_crypto[base] = max(0.0, curr_crypto - amount)
                     self._save_paper_state()
+                else:
+                    raise ValueError(f"Insufficient simulated {base} balance: {curr_crypto} < {amount}")
 
             return {
                 "id": order_id,
