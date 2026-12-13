@@ -27,7 +27,7 @@ class TradingConfig(BaseModel):
     grid_levels: int = Field(default_factory=lambda: int(os.getenv("GRID_LEVELS", "8")))
     grid_step_percent: float = Field(default_factory=lambda: float(os.getenv("GRID_STEP_PERCENT", "1.0"))) # 1.0% net-positive scalping spread
     range_half_span_percent: float = Field(default_factory=lambda: float(os.getenv("RANGE_HALF_SPAN_PERCENT", "6.0")))
-    stale_order_max_drop_percent: float = Field(default_factory=lambda: float(os.getenv("STALE_ORDER_MAX_DROP_PERCENT", "2.5")))
+    stale_order_max_drop_percent: float = Field(default_factory=lambda: float(os.getenv("STALE_ORDER_MAX_DROP_PERCENT", "4.0")))
     
     # Dual-Engine Strategy Safeguards
     enable_trend_guard: bool = Field(default_factory=lambda: os.getenv("ENABLE_TREND_GUARD", "true").lower() == "true")
